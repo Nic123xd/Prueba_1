@@ -1,0 +1,1932 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Poker Dice - SNES 16-Bit</title>
+  <!-- Fuente pixelada clásica -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <!-- Phaser 3 -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #080814;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Press Start 2P', monospace;
+    }
+
+    #game-container {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #game-container canvas {
+      display: block;
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container"></div>
+
+<script>
+/**
+ * ============================================================================
+ * 1. MOTOR DE SONIDO 16-BIT (WEB AUDIO API)
+ * ============================================================================
+ */
+class SNESSFX {
+  constructor() {
+    this.ctx = null;
+    this.enabled = true;
+  }
+
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+
+  playNote(freq, dur, type = 'square', vol = 0.1, slideTo = null, delay = 0) {
+    if (!this.enabled) return;
+    this.init();
+    if (!this.ctx) return;
+
+    const start = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    if (slideTo) {
+      osc.frequency.exponentialRampToValueAtTime(slideTo, start + dur);
+    }
+
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(vol, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+  }
+
+  select() {
+    this.playNote(587.33, 0.06, 'triangle', 0.14);
+    this.playNote(880.00, 0.09, 'square', 0.08, null, 0.04);
+  }
+  cursor() { this.playNote(440, 0.04, 'triangle', 0.1); }
+  start() {
+    this.playNote(523.25, 0.08, 'square', 0.1, null, 0);
+    this.playNote(659.25, 0.08, 'square', 0.1, null, 0.07);
+    this.playNote(783.99, 0.08, 'square', 0.1, null, 0.14);
+    this.playNote(1046.5, 0.22, 'triangle', 0.14, null, 0.21);
+  }
+  diceTick() { this.playNote(320 + Math.random() * 240, 0.04, 'triangle', 0.12); }
+  jump() {
+    this.playNote(220, 0.12, 'square', 0.09, 560);
+    this.playNote(330, 0.12, 'triangle', 0.1, 680);
+  }
+  slice() { this.playNote(920, 0.09, 'sawtooth', 0.09, 200); }
+  splash() {
+    this.playNote(480, 0.08, 'triangle', 0.12, 160);
+    this.playNote(720, 0.06, 'sine', 0.08, 300, 0.03);
+  }
+  hammer() {
+    this.playNote(150, 0.1, 'sawtooth', 0.16, 48);
+    this.playNote(90, 0.12, 'triangle', 0.18, 40);
+  }
+  knock() { this.playNote(140, 0.07, 'square', 0.14, 65); }
+  tick() { this.playNote(880, 0.04, 'square', 0.07); }
+  win() {
+    const melody = [523.25, 659.25, 783.99, 1046.5];
+    melody.forEach((f, i) => {
+      this.playNote(f, 0.14, 'square', 0.09, null, i * 0.08);
+      this.playNote(f * 0.5, 0.14, 'triangle', 0.11, null, i * 0.08);
+    });
+  }
+  lose() {
+    const melody = [349.23, 311.13, 277.18, 220.0];
+    melody.forEach((f, i) => {
+      this.playNote(f, 0.15, 'sawtooth', 0.09, null, i * 0.09);
+      this.playNote(f * 0.5, 0.15, 'triangle', 0.12, null, i * 0.09);
+    });
+  }
+  gameOver() {
+    const melody = [392.0, 369.99, 349.23, 329.63, 261.63];
+    melody.forEach((f, i) => {
+      this.playNote(f, 0.24, 'triangle', 0.15, null, i * 0.15);
+      this.playNote(f * 0.5, 0.24, 'square', 0.07, null, i * 0.15);
+    });
+  }
+}
+
+const sfx = new SNESSFX();
+
+/**
+ * ============================================================================
+ * 2. ESTADO GLOBAL DEL JUEGO
+ * ============================================================================
+ */
+const GameState = {
+  score: 0,
+  hiScore: parseInt(localStorage.getItem('poker_dice_snes_hi') || '0', 10),
+  lives: 3,
+  round: 1,
+  practiceMode: false,
+
+  resetRun() {
+    this.score = 0;
+    this.lives = 3;
+    this.round = 1;
+    this.practiceMode = false;
+  },
+
+  addScore(pts) {
+    this.score += pts;
+    if (this.score > this.hiScore) {
+      this.hiScore = this.score;
+      localStorage.setItem('poker_dice_snes_hi', String(this.hiScore));
+    }
+  }
+};
+
+const FONT = '"Press Start 2P", monospace';
+function snesText(size = 8, color = '#ffffff', align = 'center') {
+  return {
+    fontFamily: FONT,
+    fontSize: `${size}px`,
+    color,
+    align,
+    stroke: '#101020',
+    strokeThickness: 2
+  };
+}
+
+/**
+ * ============================================================================
+ * 3. UTILIDADES VISUALES SNES (CUADROS RPG BISELADOS Y BOTONES)
+ * ============================================================================
+ */
+function drawSNESBox(scene, x, y, w, h, depth = 10, topColor = 0x203898, botColor = 0x0c1448) {
+  const g = scene.add.graphics().setDepth(depth);
+  const left = Math.round(x - w / 2);
+  const top = Math.round(y - h / 2);
+
+  // Sombra paralela
+  g.fillStyle(0x000000, 0.45);
+  g.fillRect(left + 2, top + 2, w, h);
+
+  // Degradado azul clásico SNES por franjas
+  const steps = 6;
+  const c1 = Phaser.Display.Color.IntegerToColor(topColor);
+  const c2 = Phaser.Display.Color.IntegerToColor(botColor);
+  for (let i = 0; i < steps; i++) {
+    const col = Phaser.Display.Color.Interpolate.ColorWithColor(c1, c2, steps - 1, i);
+    const hex = Phaser.Display.Color.GetColor(col.r, col.g, col.b);
+    const sh = Math.ceil(h / steps);
+    g.fillStyle(hex, 1);
+    g.fillRect(left + 2, top + 2 + Math.floor((h - 4) * (i / steps)), w - 4, sh);
+  }
+
+  // Borde exterior oscuro
+  g.lineStyle(1, 0x080814, 1);
+  g.strokeRect(left, top, w, h);
+
+  // Borde biselado blanco/plata
+  g.lineStyle(2, 0xe8f0ff, 1);
+  g.strokeRect(left + 1, top + 1, w - 2, h - 2);
+
+  // Sombra interior del bisel
+  g.lineStyle(1, 0x6880c8, 1);
+  g.strokeRect(left + 3, top + 3, w - 6, h - 6);
+
+  return g;
+}
+
+function createSNESButton(scene, x, y, w, h, label, callback, fontSize = 8, topCol = 0x2848b0, botCol = 0x101c58) {
+  const container = scene.add.container(x, y).setDepth(20);
+  const bg = scene.add.graphics();
+
+  const drawState = (hover) => {
+    bg.clear();
+    const tc = hover ? 0x3c68e0 : topCol;
+    const bc = hover ? 0x1c2c80 : botCol;
+    bg.fillStyle(0x000000, 0.5);
+    bg.fillRect(-w / 2 + 2, -h / 2 + 2, w, h);
+    bg.fillStyle(tc, 1);
+    bg.fillRect(-w / 2 + 1, -h / 2 + 1, w - 2, Math.floor(h / 2));
+    bg.fillStyle(bc, 1);
+    bg.fillRect(-w / 2 + 1, 0, w - 2, Math.ceil(h / 2) - 1);
+    bg.lineStyle(1, 0x080814, 1);
+    bg.strokeRect(-w / 2, -h / 2, w, h);
+    bg.lineStyle(2, hover ? 0xffe860 : 0xe8f0ff, 1);
+    bg.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+  };
+
+  drawState(false);
+  const text = scene.add.text(0, 0, label, snesText(fontSize, '#ffffff')).setOrigin(0.5);
+  container.add([bg, text]);
+  container.setSize(w, h).setInteractive({ useHandCursor: true });
+  container.labelText = text;
+
+  container.on('pointerover', () => {
+    drawState(true);
+    text.setColor('#ffe860');
+    sfx.cursor();
+  });
+  container.on('pointerout', () => {
+    drawState(false);
+    text.setColor('#ffffff');
+  });
+  container.on('pointerdown', () => {
+    sfx.select();
+    container.y += 1;
+    scene.time.delayedCall(60, () => {
+      container.y -= 1;
+      if (callback) callback();
+    });
+  });
+
+  return container;
+}
+
+function drawSNESHUD(scene) {
+  drawSNESBox(scene, 160, 12, 316, 22, 60, 0x182870, 0x0a1034);
+  scene.add.text(10, 8, `PTS:${String(GameState.score).padStart(5, '0')}`, snesText(7, '#ffe860', 'left')).setDepth(61);
+  scene.add.text(104, 8, `HI:${String(GameState.hiScore).padStart(5, '0')}`, snesText(7, '#80e8ff', 'left')).setDepth(61);
+  scene.add.text(196, 8, `R:${GameState.round}`, snesText(7, '#ffffff', 'left')).setDepth(61);
+
+  for (let i = 0; i < 3; i++) {
+    const key = i < GameState.lives ? 'heart_full' : 'heart_empty';
+    scene.add.image(274 + i * 14, 12, key).setDepth(61);
+  }
+}
+
+/**
+ * ============================================================================
+ * 4. BOOT SCENE: GENERADOR PROCEDURAL DE PIXEL ART 16-BIT
+ * ============================================================================
+ */
+class BootScene extends Phaser.Scene {
+  constructor() { super('BootScene'); }
+
+  create() {
+    this.buildPixelArtAssets();
+    this.scene.start('MenuScene');
+  }
+
+  // Helper para dibujar matrices de píxeles con paleta
+  makeSprite(key, matrix, palette, scale = 1) {
+    const h = matrix.length;
+    const w = matrix[0].length;
+    const tex = this.textures.createCanvas(key, w * scale, h * scale);
+    const ctx = tex.getContext();
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const ch = matrix[y][x];
+        if (ch !== '.' && palette[ch]) {
+          ctx.fillStyle = palette[ch];
+          ctx.fillRect(x * scale, y * scale, scale, scale);
+        }
+      }
+    }
+    tex.refresh();
+  }
+
+  buildPixelArtAssets() {
+    // 1. Corazones 16-bit (lleno y vacío)
+    const heartMat = [
+      '..oo...oo..',
+      '.oRRo.oRRo.',
+      'oRWWRoRRRRo',
+      'oRWRRRRRRRo',
+      'oRRRRRRRRRo',
+      '.oRRRRRRDo.',
+      '..oRRRRDo..',
+      '...oRRDo...',
+      '....oDo....',
+      '.....o.....'
+    ];
+    this.makeSprite('heart_full', heartMat, {
+      o: '#280814', R: '#e82040', W: '#ffa8b8', D: '#981028'
+    });
+    this.makeSprite('heart_empty', heartMat, {
+      o: '#181828', R: '#383850', W: '#505068', D: '#282838'
+    });
+
+    // 2. Mesa de póker 16-bit (320x240) con madera pulida y fieltro con dithering
+    const pt = this.textures.createCanvas('bg_poker', 320, 240);
+    const pctx = pt.getContext();
+    // Fondo tapiz oscuro con patrón romboidal sutil
+    pctx.fillStyle = '#140c1c';
+    pctx.fillRect(0, 0, 320, 240);
+    pctx.fillStyle = '#1c1228';
+    for (let y = 0; y < 240; y += 8) {
+      for (let x = (y % 16 === 0 ? 0 : 4); x < 320; x += 8) {
+        pctx.fillRect(x, y, 2, 2);
+      }
+    }
+    // Borde de madera caoba pulida (ovalado/redondeado)
+    const drawRoundRect = (ctx, x, y, w, h, r, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fill();
+    };
+    drawRoundRect(pctx, 10, 18, 300, 208, 38, '#281008'); // Contorno oscuro
+    drawRoundRect(pctx, 12, 20, 296, 204, 36, '#5c2810'); // Madera base
+    drawRoundRect(pctx, 15, 22, 290, 198, 34, '#7c3c18'); // Brillo madera
+    drawRoundRect(pctx, 18, 26, 284, 192, 32, '#441c0c'); // Sombra interior madera
+
+    // Fieltro verde esmeralda con sombreado radial + dithering
+    drawRoundRect(pctx, 24, 32, 272, 180, 28, '#0c4828');
+    drawRoundRect(pctx, 28, 36, 264, 172, 25, '#146438');
+    drawRoundRect(pctx, 42, 48, 236, 148, 20, '#1c7c44');
+    // Dithering en el fieltro
+    pctx.fillStyle = '#146438';
+    for (let y = 48; y < 196; y += 2) {
+      for (let x = 42 + (y % 4 === 0 ? 0 : 2); x < 278; x += 4) {
+        if ((x < 60 || x > 260 || y < 62 || y > 182)) {
+          pctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+    // Línea dorada decorativa del tapete
+    pctx.strokeStyle = '#d8b048';
+    pctx.lineWidth = 1;
+    pctx.beginPath();
+    pctx.roundRect(36, 44, 248, 156, 22);
+    pctx.stroke();
+    pt.refresh();
+
+    // 3. Fichas de póker 16-bit
+    const chipMat = [
+      '...oooooo...',
+      '.ooWWWWWWoo.',
+      'oWCCCCCCCCWo',
+      'oCCWWWWWWCCo',
+      'oCWCCCCCCWCo',
+      'oCWCCLLCCWCo',
+      'oCWCCLLCCWCo',
+      'oCWCCCCCCWCo',
+      'oCCWWWWWWCCo',
+      'oWCCCCCCCCWo',
+      '.ooDDDDDDoo.',
+      '...oooooo...'
+    ];
+    this.makeSprite('chip_red', chipMat, { o: '#180810', W: '#f8f8f8', C: '#d82838', L: '#ff6870', D: '#881420' });
+    this.makeSprite('chip_blue', chipMat, { o: '#081020', W: '#f8f8f8', C: '#2858c8', L: '#6898ff', D: '#183480' });
+    this.makeSprite('chip_gold', chipMat, { o: '#201404', W: '#fff8d0', C: '#e0a820', L: '#ffe868', D: '#986810' });
+
+    // 4. Niño del Parque 16-bit (4 poses: 20x26 píxeles con sombreado 3 tonos)
+    const kidPal = {
+      o: '#141020', // Contorno oscuro 16-bit
+      H: '#5c3018', // Cabello castaño base
+      h: '#8c4c24', // Cabello brillo
+      d: '#381c0c', // Cabello sombra
+      S: '#ffc894', // Piel base
+      s: '#ffe4bc', // Piel brillo
+      p: '#d89060', // Piel sombra
+      E: '#181828', // Ojos
+      W: '#ffffff', // Blanco ojos / calcetines / suela
+      G: '#28a848', // Camiseta verde base
+      g: '#60e070', // Camiseta brillo
+      v: '#187030', // Camiseta sombra
+      Y: '#ffe040', // Franja amarilla deportiva
+      B: '#2c58a8', // Shorts base
+      b: '#5080d0', // Shorts brillo
+      n: '#1c3870', // Shorts sombra
+      R: '#d83038', // Tenis rojos base
+      r: '#ff6868'  // Tenis brillo
+    };
+
+    // Pose 1: De pie sonriendo (kid_idle)
+    const kidIdle = [
+      '......oooooooo......',
+      '....oohhhHHHHdoo....',
+      '...ohhhHHHHHHdddo...',
+      '..ooHHHHHHHHHHHdoo..',
+      '..oHhhHHooHHooHddo..',
+      '..oHhoSSsSSsSSoHdo..',
+      '.ooHhoSEWSSSEWSHoo..',
+      '.oHhoSSEWSSSEWSSo...',
+      '.oHooSSSSSSSSSSso...',
+      '..ooSpSSooooSSppo...',
+      '...ooSSppppppSSoo...',
+      '....oooGGGGGGooo....',
+      '...ogGGoGGGGooGgo...',
+      '..ogGGGoYYYYoGGvdo..',
+      '..oSSoGoGGGGogSSpo..',
+      '..oSSoGoGGGGogSSpo..',
+      '..oppooGvvvvGooppo..',
+      '...oo.obBBBBbo.oo...',
+      '......oBBnnBBo......',
+      '.....ooBBooBBoo.....',
+      '.....oSSo..oSSo.....',
+      '.....oWWo..oWWo.....',
+      '....orRRo..orRRo....',
+      '...orRRRo..orRRRo...',
+      '...oWWWWo..oWWWWo...',
+      '....oooo....oooo....'
+    ];
+
+    // Pose 2: Salto alegre con un brazo arriba (kid_jump)
+    const kidJump = [
+      '.............ooo....',
+      '......oooooo.oSSo...',
+      '....oohhhHHHooSSo...',
+      '...ohhhHHHHHHoppo...',
+      '..ooHHHHHHHHHoGGgo..',
+      '..oHhhHHooHHooGGvo..',
+      '..oHhoSSsSSsSSoGvo..',
+      '.ooHhoSEWSSSEWSHoo..',
+      '.oHhoSSEWSSSEWSSo...',
+      '..oHoSSSSSSSSSSso...',
+      '...ooSpSSooooSSpo...',
+      '....ooSSppppSSoo....',
+      '....oooGGGGGGooo....',
+      '...ogGGoGGGGooGgo...',
+      '..ogGGGoYYYYoGGvo...',
+      '..oSSoGoGGGGooGvo...',
+      '..oppooGvvvvGooo....',
+      '...oo.obBBBBbBBo....',
+      '.....ooBBnnBBSSo....',
+      '....oBBBo..oBWWo....',
+      '....oSSo...oorRro...',
+      '...oWWo.....oWWWo...',
+      '..orRRo......ooo....',
+      '..oWWWWo............',
+      '...oooo.............',
+      '....................'
+    ];
+
+    // Pose 3: Caída con brazos abiertos (kid_fall)
+    const kidFall = [
+      '......oooooooo......',
+      '....oohhhHHHHdoo....',
+      '...ohhhHHHHHHdddo...',
+      '..ooHHHHHHHHHHHdoo..',
+      '..oHhhHHooHHooHddo..',
+      '..oHhoSSsSSsSSoHdo..',
+      '.ooHhoSEWSSSEWSHoo..',
+      '.oHhoSSEWSSSEWSSo...',
+      '.oHooSSSSSSSSSSso...',
+      '..ooSpSSooooSSppo...',
+      '.ooo.ooSSppSSoo.ooo.',
+      'oSSoo.ooGGGGoo.ooSSo',
+      'oSSoGgooGGGGooGgoSSo',
+      '.oppoGGoYYYYoGGoppo.',
+      '..oo.oooGGGGooo.oo..',
+      '......obBBBBbo......',
+      '.....ooBBnnBBoo.....',
+      '....oBBBo..oBBBo....',
+      '....oSSo....oSSo....',
+      '...oWWo......oWWo...',
+      '..orRRo......orRRo..',
+      '..oWWWWo....oWWWWo..',
+      '...oooo......oooo...',
+      '....................',
+      '....................',
+      '....................'
+    ];
+
+    // Pose 4: Victoria celebrando con ambos brazos en alto (kid_win)
+    const kidWin = [
+      '.ooo............ooo.',
+      'oSSo...oooooo...oSSo',
+      'oSSo.oohhhHHdoo.oSSo',
+      '.oppohhhHHHHHddooppo',
+      '..oGGoHHHHHHHHooGGo.',
+      '..oGGGoHooHHooHGGGo.',
+      '...oHhoSSsSSsSSoHo..',
+      '...oHhoSEWSSSEWSo...',
+      '...oHoSSEWSSSEWSo...',
+      '....ooSSSSSSSSSSo...',
+      '....ooSSooooSSoo....',
+      '.....ooSSppSSoo.....',
+      '......ooGGGGoo......',
+      '.....ooGGGGGGoo.....',
+      '.....oGGYYYYGGo.....',
+      '.....oGGGGGGGGo.....',
+      '.....obBBBBBBbo.....',
+      '.....oBBBnnBBBo.....',
+      '.....oBBo..oBBo.....',
+      '.....oSSo..oSSo.....',
+      '.....oWWo..oWWo.....',
+      '....orRRo..orRRo....',
+      '...orRRRo..orRRRo...',
+      '...oWWWWo..oWWWWo...',
+      '....oooo....oooo....',
+      '....................'
+    ];
+
+    this.makeSprite('kid_idle', kidIdle, kidPal, 2);
+    this.makeSprite('kid_jump', kidJump, kidPal, 2);
+    this.makeSprite('kid_fall', kidFall, kidPal, 2);
+    this.makeSprite('kid_win', kidWin, kidPal, 2);
+
+    // 5. Pizza 16-bit detallada (96x96)
+    const pz = this.textures.createCanvas('pizza_16', 96, 96);
+    const pzc = pz.getContext();
+    const cx = 48, cy = 48;
+    pzc.fillStyle = '#381c0c'; pzc.beginPath(); pzc.arc(cx, cy, 46, 0, Math.PI * 2); pzc.fill();
+    pzc.fillStyle = '#c87830'; pzc.beginPath(); pzc.arc(cx, cy, 44, 0, Math.PI * 2); pzc.fill();
+    pzc.fillStyle = '#e8a850'; pzc.beginPath(); pzc.arc(cx - 2, cy - 2, 41, 0, Math.PI * 2); pzc.fill();
+    pzc.fillStyle = '#c82820'; pzc.beginPath(); pzc.arc(cx, cy, 37, 0, Math.PI * 2); pzc.fill();
+    pzc.fillStyle = '#f8d858'; pzc.beginPath(); pzc.arc(cx, cy, 34, 0, Math.PI * 2); pzc.fill();
+    pzc.fillStyle = '#ffe888'; pzc.beginPath(); pzc.arc(cx - 3, cy - 3, 28, 0, Math.PI * 2); pzc.fill();
+    // Pepperonis y hojas de albahaca
+    const peps = [[-16, -14], [14, -18], [0, 0], [-20, 12], [18, 14], [0, -24], [0, 22], [-10, 18], [20, -2]];
+    peps.forEach(([px, py]) => {
+      pzc.fillStyle = '#781414'; pzc.beginPath(); pzc.arc(cx + px, cy + py, 6, 0, Math.PI * 2); pzc.fill();
+      pzc.fillStyle = '#c82424'; pzc.beginPath(); pzc.arc(cx + px - 1, cy + py - 1, 5, 0, Math.PI * 2); pzc.fill();
+      pzc.fillStyle = '#f87868'; pzc.fillRect(cx + px - 2, cy + py - 2, 2, 2);
+    });
+    const herbs = [[-6, -10], [10, -4], [-10, 6], [8, 12]];
+    herbs.forEach(([hx, hy]) => {
+      pzc.fillStyle = '#1c8830'; pzc.fillRect(cx + hx, cy + hy, 4, 3);
+      pzc.fillStyle = '#50d860'; pzc.fillRect(cx + hx, cy + hy, 2, 2);
+    });
+    pz.refresh();
+
+    // 6. Bomba 16-bit (36x42)
+    const bm = this.textures.createCanvas('bomb_16', 36, 42);
+    const bmc = bm.getContext();
+    // Mecha
+    bmc.strokeStyle = '#d8b068'; bmc.lineWidth = 3;
+    bmc.beginPath(); bmc.moveTo(18, 12); bmc.quadraticCurveTo(22, 4, 30, 4); bmc.stroke();
+    // Boquilla metálica
+    bmc.fillStyle = '#181824'; bmc.fillRect(12, 10, 12, 6);
+    bmc.fillStyle = '#606878'; bmc.fillRect(13, 11, 10, 4);
+    bmc.fillStyle = '#a0a8b8'; bmc.fillRect(14, 11, 4, 4);
+    // Cuerpo de la bomba
+    bmc.fillStyle = '#0c0c14'; bmc.beginPath(); bmc.arc(18, 26, 15, 0, Math.PI * 2); bmc.fill();
+    bmc.fillStyle = '#242838'; bmc.beginPath(); bmc.arc(17, 25, 13, 0, Math.PI * 2); bmc.fill();
+    bmc.fillStyle = '#485068'; bmc.beginPath(); bmc.arc(14, 21, 5, 0, Math.PI * 2); bmc.fill();
+    bmc.fillStyle = '#b0c0e0'; bmc.fillRect(11, 18, 3, 3);
+    bm.refresh();
+
+    // 7. Cubeta de agua 16-bit (26x26)
+    const bk = this.textures.createCanvas('bucket_16', 26, 26);
+    const bkc = bk.getContext();
+    bkc.strokeStyle = '#b0b8c8'; bkc.lineWidth = 2;
+    bkc.beginPath(); bkc.arc(13, 9, 8, Math.PI, 0); bkc.stroke();
+    bkc.fillStyle = '#101828'; bkc.fillRect(4, 8, 18, 16);
+    bkc.fillStyle = '#2868c8'; bkc.fillRect(5, 9, 16, 14);
+    bkc.fillStyle = '#5098f0'; bkc.fillRect(6, 9, 6, 14);
+    bkc.fillStyle = '#184088'; bkc.fillRect(16, 9, 5, 14);
+    bkc.fillStyle = '#40d8ff'; bkc.fillRect(6, 9, 14, 4);
+    bkc.fillStyle = '#e0f8ff'; bkc.fillRect(8, 10, 6, 2);
+    bk.refresh();
+
+    // 8. Capas de hamburguesa 16-bit
+    const makeBurgerPart = (key, w, h, drawFn) => {
+      const t = this.textures.createCanvas(key, w, h);
+      drawFn(t.getContext());
+      t.refresh();
+    };
+    makeBurgerPart('bun_bot', 72, 16, (c) => {
+      c.fillStyle = '#482008'; c.fillRect(2, 2, 68, 12);
+      c.fillStyle = '#c87830'; c.fillRect(4, 3, 64, 10);
+      c.fillStyle = '#e8a850'; c.fillRect(6, 3, 60, 4);
+    });
+    makeBurgerPart('bun_top', 74, 22, (c) => {
+      c.fillStyle = '#482008'; c.beginPath(); c.arc(37, 20, 35, Math.PI, 0); c.fill();
+      c.fillStyle = '#d88838'; c.beginPath(); c.arc(37, 20, 33, Math.PI, 0); c.fill();
+      c.fillStyle = '#f0b058'; c.beginPath(); c.arc(35, 18, 26, Math.PI, 0); c.fill();
+      c.fillStyle = '#fff0b8';
+      [[22, 8], [32, 6], [44, 7], [52, 11], [28, 12], [40, 12]].forEach(([sx, sy]) => c.fillRect(sx, sy, 3, 2));
+    });
+    makeBurgerPart('ing_CARNE', 70, 12, (c) => {
+      c.fillStyle = '#281008'; c.fillRect(2, 1, 66, 10);
+      c.fillStyle = '#6c2c14'; c.fillRect(4, 2, 62, 8);
+      c.fillStyle = '#904020'; c.fillRect(6, 2, 58, 3);
+    });
+    makeBurgerPart('ing_LECHUGA', 74, 10, (c) => {
+      c.fillStyle = '#104818'; c.fillRect(1, 2, 72, 7);
+      c.fillStyle = '#28b038'; c.fillRect(3, 2, 68, 6);
+      c.fillStyle = '#70e868';
+      for (let x = 4; x < 68; x += 8) c.fillRect(x, 1, 5, 4);
+    });
+    makeBurgerPart('ing_TOMATE', 66, 10, (c) => {
+      c.fillStyle = '#681010'; c.fillRect(2, 2, 62, 7);
+      c.fillStyle = '#e02828'; c.fillRect(4, 2, 58, 6);
+      c.fillStyle = '#ff7068'; c.fillRect(8, 3, 20, 2); c.fillRect(38, 3, 18, 2);
+    });
+    makeBurgerPart('ing_QUESO', 72, 10, (c) => {
+      c.fillStyle = '#885808'; c.fillRect(2, 2, 68, 6);
+      c.fillStyle = '#f8c820'; c.fillRect(3, 2, 66, 5);
+      c.fillStyle = '#ffe868'; c.fillRect(5, 2, 62, 2);
+      c.fillStyle = '#f8c820'; c.fillRect(14, 6, 8, 4); c.fillRect(48, 6, 8, 4);
+    });
+    makeBurgerPart('ing_CEBOLLA', 66, 10, (c) => {
+      c.fillStyle = '#502868'; c.fillRect(3, 2, 60, 6);
+      c.fillStyle = '#c088d8'; c.fillRect(5, 2, 56, 5);
+      c.fillStyle = '#f0d8ff'; c.fillRect(7, 3, 52, 2);
+    });
+
+    // 9. Clavo y Martillo 16-bit
+    const nl = this.textures.createCanvas('nail_16', 24, 48);
+    const nlc = nl.getContext();
+    nlc.fillStyle = '#181c24'; nlc.fillRect(2, 2, 20, 8); nlc.fillRect(8, 10, 8, 36);
+    nlc.fillStyle = '#9098a8'; nlc.fillRect(3, 3, 18, 6); nlc.fillRect(9, 10, 6, 35);
+    nlc.fillStyle = '#e0e8f8'; nlc.fillRect(4, 3, 8, 3); nlc.fillRect(9, 10, 2, 34);
+    nl.refresh();
+
+    const hm = this.textures.createCanvas('hammer_16', 44, 28);
+    const hmc = hm.getContext();
+    // Mango de madera
+    hmc.fillStyle = '#381808'; hmc.fillRect(14, 11, 28, 8);
+    hmc.fillStyle = '#b86828'; hmc.fillRect(15, 12, 26, 6);
+    hmc.fillStyle = '#e09048'; hmc.fillRect(15, 12, 26, 2);
+    // Cabeza metálica
+    hmc.fillStyle = '#141820'; hmc.fillRect(2, 2, 16, 24);
+    hmc.fillStyle = '#687488'; hmc.fillRect(3, 3, 14, 22);
+    hmc.fillStyle = '#b8c4d8'; hmc.fillRect(4, 4, 6, 20);
+    hm.refresh();
+
+    // 10. Puerta 16-bit (64x96) y Llave dorada 16-bit (32x16)
+    const dr = this.textures.createCanvas('door_16', 64, 96);
+    const drc = dr.getContext();
+    drc.fillStyle = '#281008'; drc.fillRect(0, 0, 64, 96);
+    drc.fillStyle = '#783c18'; drc.fillRect(2, 2, 60, 92);
+    drc.fillStyle = '#985024'; drc.fillRect(4, 4, 56, 88);
+    // Paneles tallados
+    drc.fillStyle = '#5c2c10'; drc.fillRect(10, 10, 44, 32); drc.fillRect(10, 52, 44, 32);
+    drc.fillStyle = '#783c18'; drc.fillRect(13, 13, 38, 26); drc.fillRect(13, 55, 38, 26);
+    dr.refresh();
+
+    const ky = this.textures.createCanvas('key_16', 32, 16);
+    const kyc = ky.getContext();
+    kyc.fillStyle = '#382004';
+    kyc.beginPath(); kyc.arc(8, 8, 7, 0, Math.PI * 2); kyc.fill();
+    kyc.fillRect(13, 5, 18, 6);
+    kyc.fillRect(22, 10, 4, 5);
+    kyc.fillRect(27, 10, 4, 5);
+    kyc.fillStyle = '#f8c828';
+    kyc.beginPath(); kyc.arc(8, 8, 5, 0, Math.PI * 2); kyc.fill();
+    kyc.fillRect(13, 6, 17, 4);
+    kyc.fillRect(23, 10, 2, 4);
+    kyc.fillRect(28, 10, 2, 4);
+    kyc.fillStyle = '#fff098';
+    kyc.fillRect(14, 6, 15, 2);
+    kyc.fillStyle = '#382004';
+    kyc.beginPath(); kyc.arc(8, 8, 2, 0, Math.PI * 2); kyc.fill();
+    ky.refresh();
+  }
+}
+
+/**
+ * ============================================================================
+ * 5. MENÚ PRINCIPAL (MESA DE PÓKER 16-BIT)
+ * ============================================================================
+ */
+class MenuScene extends Phaser.Scene {
+  constructor() { super('MenuScene'); }
+
+  create() {
+    this.add.image(160, 120, 'bg_poker');
+
+    // Fichas decorativas
+    this.add.image(44, 54, 'chip_red');
+    this.add.image(54, 62, 'chip_blue');
+    this.add.image(276, 54, 'chip_gold');
+    this.add.image(266, 62, 'chip_red');
+    this.add.image(48, 186, 'chip_gold');
+    this.add.image(272, 186, 'chip_blue');
+
+    drawSNESBox(this, 160, 66, 224, 54, 10, 0x243ca8, 0x101850);
+    const title = this.add.text(160, 58, 'POKER DICE', snesText(16, '#ffe860')).setOrigin(0.5).setDepth(12);
+    this.add.text(160, 78, '16-BIT MICROGAMES', snesText(7, '#80e8ff')).setOrigin(0.5).setDepth(12);
+    this.tweens.add({ targets: title, y: 56, duration: 700, yoyo: true, repeat: -1 });
+
+    this.add.text(160, 110, `HI-SCORE: ${String(GameState.hiScore).padStart(5, '0')}`, snesText(7, '#ffffff')).setOrigin(0.5).setDepth(12);
+
+    createSNESButton(this, 160, 142, 146, 26, 'JUGAR', () => {
+      sfx.start();
+      GameState.resetRun();
+      this.scene.start('DiceScene');
+    }, 9, 0xc83038, 0x701418);
+
+    createSNESButton(this, 160, 178, 146, 24, 'CONFIGURACION', () => {
+      this.scene.start('ConfigScene');
+    }, 7);
+
+    this.input.keyboard.once('keydown-SPACE', () => {
+      sfx.start();
+      GameState.resetRun();
+      this.scene.start('DiceScene');
+    });
+  }
+}
+
+/**
+ * ============================================================================
+ * 6. CONFIGURACIÓN Y MODO PRÁCTICA (10 MINIJUEGOS)
+ * ============================================================================
+ */
+class ConfigScene extends Phaser.Scene {
+  constructor() { super('ConfigScene'); }
+
+  create() {
+    this.add.image(160, 120, 'bg_poker');
+    drawSNESBox(this, 160, 120, 304, 224, 5, 0x1c3088, 0x0c1444);
+
+    this.add.text(160, 24, 'CONFIGURACION', snesText(10, '#ffe860')).setOrigin(0.5).setDepth(10);
+
+    const sfxTxt = () => `SONIDO: ${sfx.enabled ? 'ON' : 'OFF'}`;
+    const btnSfx = createSNESButton(this, 160, 48, 150, 20, sfxTxt(), () => {
+      sfx.enabled = !sfx.enabled;
+      btnSfx.labelText.setText(sfxTxt());
+      if (sfx.enabled) sfx.select();
+    }, 7);
+
+    this.add.text(160, 70, 'MODO PRACTICA (1-10):', snesText(7, '#80e8ff')).setOrigin(0.5).setDepth(10);
+
+    const names = [
+      '1.PARQUE', '2.PIZZA', '3.CALLEJON', '4.COLOR', '5.BASURERO',
+      '6.BOMBA', '7.CARTA', '8.BURGER', '9.CLAVO', '10.PUERTA'
+    ];
+    names.forEach((lbl, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const x = col === 0 ? 86 : 234;
+      const y = 90 + row * 22;
+      createSNESButton(this, x, y, 134, 18, lbl, () => {
+        GameState.practiceMode = true;
+        this.scene.start(`Minigame${idx + 1}`);
+      }, 6);
+    });
+
+    createSNESButton(this, 160, 212, 110, 20, 'VOLVER', () => {
+      GameState.practiceMode = false;
+      this.scene.start('MenuScene');
+    }, 7, 0xb82830, 0x601018);
+  }
+}
+
+/**
+ * ============================================================================
+ * 7. ESCENA DEL DADO D10 (SELECTOR 1-10)
+ * ============================================================================
+ */
+class DiceScene extends Phaser.Scene {
+  constructor() { super('DiceScene'); }
+
+  create() {
+    this.add.image(160, 120, 'bg_poker');
+    drawSNESHUD(this);
+
+    this.isRolling = false;
+    this.add.text(160, 44, '¡TIRA EL DADO D10!', snesText(10, '#ffe860')).setOrigin(0.5);
+    this.add.text(160, 60, 'CLIC EN EL DADO O ESPACIO', snesText(6, '#a8f8c8')).setOrigin(0.5);
+
+    this.diceCont = this.add.container(160, 124);
+    const sh = this.add.rectangle(3, 3, 60, 60, 0x000000, 0.45);
+    this.diceBg = this.add.rectangle(0, 0, 60, 60, 0xf8f8f0).setStrokeStyle(3, 0x181828);
+    const inner = this.add.rectangle(0, 0, 52, 52, 0xffffff).setStrokeStyle(1, 0xc8c8d8);
+    this.diceTxt = this.add.text(0, 0, '?', snesText(24, '#182870')).setOrigin(0.5);
+    this.diceCont.add([sh, this.diceBg, inner, this.diceTxt]);
+    this.diceCont.setSize(60, 60).setInteractive({ useHandCursor: true });
+
+    this.statusTxt = this.add.text(160, 174, 'LISTO PARA LANZAR', snesText(7, '#ffffff')).setOrigin(0.5);
+
+    createSNESButton(this, 70, 214, 96, 20, 'PRACTICA', () => {
+      if (!this.isRolling) this.scene.start('ConfigScene');
+    }, 6);
+    createSNESButton(this, 250, 214, 96, 20, 'MENU', () => {
+      if (!this.isRolling) this.scene.start('MenuScene');
+    }, 6, 0xa82830, 0x581018);
+
+    this.diceCont.on('pointerdown', () => this.rollDice());
+    this.input.keyboard.on('keydown-SPACE', () => this.rollDice());
+  }
+
+  rollDice() {
+    if (this.isRolling) return;
+    this.isRolling = true;
+    this.statusTxt.setText('GIRANDO...');
+
+    const finalNum = Phaser.Math.Between(1, 10);
+    let ticks = 0;
+    const totalTicks = 14;
+
+    this.time.addEvent({
+      delay: 60,
+      repeat: totalTicks - 1,
+      callback: () => {
+        ticks++;
+        sfx.diceTick();
+        const show = ticks === totalTicks ? finalNum : Phaser.Math.Between(1, 10);
+        this.diceTxt.setText(String(show));
+        this.diceCont.setAngle(ticks === totalTicks ? 0 : Phaser.Math.Between(-14, 14));
+        this.diceCont.setScale(ticks === totalTicks ? 1.12 : 0.96 + Math.random() * 0.14);
+
+        if (ticks === totalTicks) {
+          this.diceBg.setFillStyle(0xffe860);
+          this.statusTxt.setText(`¡MINIJUEGO #${finalNum}!`);
+          sfx.start();
+          this.time.delayedCall(700, () => {
+            this.scene.start(`Minigame${finalNum}`);
+          });
+        }
+      }
+    });
+  }
+}
+
+/**
+ * ============================================================================
+ * 8. GAME OVER SCENE
+ * ============================================================================
+ */
+class GameOverScene extends Phaser.Scene {
+  constructor() { super('GameOverScene'); }
+
+  create() {
+    sfx.gameOver();
+    this.add.image(160, 120, 'bg_poker');
+    drawSNESBox(this, 160, 120, 256, 184, 5, 0x481020, 0x1c0810);
+
+    const go = this.add.text(160, 56, 'GAME OVER', snesText(16, '#ff4858')).setOrigin(0.5).setDepth(10);
+    this.tweens.add({ targets: go, alpha: 0.4, duration: 400, yoyo: true, repeat: -1 });
+
+    this.add.text(160, 92, `PUNTOS: ${GameState.score}`, snesText(9, '#ffe860')).setOrigin(0.5).setDepth(10);
+    this.add.text(160, 112, `HI-SCORE: ${GameState.hiScore}`, snesText(8, '#80e8ff')).setOrigin(0.5).setDepth(10);
+    this.add.text(160, 130, `RONDAS: ${GameState.round - 1}`, snesText(7, '#ffffff')).setOrigin(0.5).setDepth(10);
+
+    createSNESButton(this, 160, 162, 150, 22, 'REINTENTAR', () => {
+      sfx.start();
+      GameState.resetRun();
+      this.scene.start('DiceScene');
+    }, 8, 0x209040, 0x104820);
+
+    createSNESButton(this, 160, 192, 110, 20, 'MENU', () => {
+      this.scene.start('MenuScene');
+    }, 7);
+  }
+}
+
+/**
+ * ============================================================================
+ * 9. CLASE BASE PARA LOS 10 MINIJUEGOS (BaseMinigameScene)
+ * ============================================================================
+ */
+class BaseMinigameScene extends Phaser.Scene {
+  startMinigame(seconds, instructionText) {
+    this.totalTime = seconds;
+    this.timeLeft = seconds;
+    this.isFinished = false;
+    this.lastTickSecond = Math.ceil(seconds);
+
+    // Barra superior SNES con instrucción
+    drawSNESBox(this, 160, 12, 316, 22, 80, 0x203898, 0x0c1448);
+    this.add.text(160, 12, instructionText, snesText(6, '#ffe860')).setOrigin(0.5).setDepth(81);
+
+    // Barra inferior de tiempo SNES
+    drawSNESBox(this, 160, 228, 316, 22, 80, 0x182870, 0x0a1034);
+    this.add.rectangle(136, 228, 246, 10, 0x101020).setStrokeStyle(1, 0xe8f0ff).setDepth(81);
+    this.timerFill = this.add.rectangle(14, 228, 244, 8, 0x40e0ff).setOrigin(0, 0.5).setDepth(82);
+    this.timerNum = this.add.text(288, 228, `${seconds.toFixed(1)}s`, snesText(6, '#ffffff')).setOrigin(0.5).setDepth(82);
+
+    this.timerEvent = this.time.addEvent({
+      delay: 100,
+      loop: true,
+      callback: () => {
+        if (this.isFinished) return;
+        this.timeLeft = Math.max(0, this.timeLeft - 0.1);
+        const ratio = this.timeLeft / this.totalTime;
+        this.timerFill.width = 244 * ratio;
+        this.timerNum.setText(`${this.timeLeft.toFixed(1)}s`);
+
+        if (this.timeLeft <= 2.0) {
+          this.timerFill.setFillStyle(0xff4050);
+          this.timerNum.setColor('#ff6070');
+          const sec = Math.ceil(this.timeLeft);
+          if (sec < this.lastTickSecond && sec > 0) {
+            this.lastTickSecond = sec;
+            sfx.tick();
+          }
+        } else if (ratio < 0.5) {
+          this.timerFill.setFillStyle(0xffe850);
+        }
+
+        if (this.timeLeft <= 0) {
+          this.endMinigame(false, '¡TIEMPO AGOTADO!');
+        }
+      }
+    });
+  }
+
+  endMinigame(won, customMsg = null) {
+    if (this.isFinished) return;
+    this.isFinished = true;
+    if (this.timerEvent) this.timerEvent.remove();
+
+    this.add.rectangle(160, 120, 320, 240, 0x000000, 0.5).setDepth(150);
+    drawSNESBox(
+      this, 160, 120, 236, 62, 155,
+      won ? 0x186838 : 0x781824,
+      won ? 0x0a3018 : 0x380810
+    );
+
+    const msg = customMsg || (won ? '¡GANASTE!' : '¡FALLASTE!');
+    let subMsg = '';
+
+    if (won) {
+      sfx.win();
+      const bonus = Math.round(this.timeLeft * 20);
+      if (!GameState.practiceMode) {
+        GameState.addScore(100 + bonus);
+        GameState.round++;
+        subMsg = `+${100 + bonus} PTS`;
+      } else {
+        subMsg = 'MODO PRACTICA';
+      }
+    } else {
+      sfx.lose();
+      if (!GameState.practiceMode) {
+        GameState.lives--;
+        subMsg = `VIDAS: ${GameState.lives}`;
+      } else {
+        subMsg = 'INTENTA DE NUEVO';
+      }
+    }
+
+    this.add.text(160, 110, msg, snesText(11, won ? '#78ff98' : '#ff6878')).setOrigin(0.5).setDepth(160);
+    this.add.text(160, 134, subMsg, snesText(7, '#ffe860')).setOrigin(0.5).setDepth(160);
+
+    this.time.delayedCall(1250, () => {
+      if (GameState.practiceMode) {
+        this.scene.start('ConfigScene');
+      } else if (GameState.lives <= 0) {
+        this.scene.start('GameOverScene');
+      } else {
+        this.scene.start('DiceScene');
+      }
+    });
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 1 (4s) - PARQUE 16-BIT: 5 SALTOS CON ESPACIO
+ * ============================================================================
+ */
+class Minigame1 extends BaseMinigameScene {
+  constructor() { super('Minigame1'); }
+
+  create() {
+    const bg = this.add.graphics();
+
+    // Cielo luminoso degradado estilo Super Mario World
+    bg.fillStyle(0x48a8f8, 1); bg.fillRect(0, 24, 320, 48);
+    bg.fillStyle(0x70c4ff, 1); bg.fillRect(0, 72, 320, 48);
+    bg.fillStyle(0xa8e0ff, 1); bg.fillRect(0, 120, 320, 56);
+
+    // Nubes esponjosas estilo SMW
+    const drawSMWCloud = (x, y) => {
+      bg.fillStyle(0x88c0f0, 1); bg.fillRoundedRect(x - 1, y + 3, 40, 14, 7);
+      bg.fillStyle(0xffffff, 1);
+      bg.fillRoundedRect(x, y, 38, 14, 7);
+      bg.fillCircle(x + 12, y, 8);
+      bg.fillCircle(x + 24, y - 2, 10);
+      bg.fillStyle(0xd8f0ff, 1); bg.fillRect(x + 6, y + 10, 26, 3);
+    };
+    drawSMWCloud(34, 48);
+    drawSMWCloud(230, 54);
+
+    // Colinas redondeadas clásicas de SMW con sombreado y manchas claras
+    const drawSMWHill = (cx, baseY, w, h, dark, mid, light) => {
+      bg.fillStyle(0x104020, 1); bg.fillRoundedRect(cx - w / 2 - 2, baseY - h - 2, w + 4, h + 12, w / 2);
+      bg.fillStyle(dark, 1); bg.fillRoundedRect(cx - w / 2, baseY - h, w, h + 10, w / 2);
+      bg.fillStyle(mid, 1); bg.fillRoundedRect(cx - w / 2 + 2, baseY - h + 2, w - 8, h + 8, w / 2);
+      // Manchas ovaladas estilo SMW
+      bg.fillStyle(light, 1);
+      bg.fillRoundedRect(cx - 10, baseY - h + 16, 7, 14, 3);
+      bg.fillRoundedRect(cx + 4, baseY - h + 28, 6, 12, 3);
+    };
+    drawSMWHill(68, 176, 74, 68, 0x187838, 0x28a848, 0x60d868);
+    drawSMWHill(256, 176, 86, 82, 0x187838, 0x28a848, 0x60d868);
+    drawSMWHill(160, 176, 56, 42, 0x208840, 0x38b850, 0x78e878);
+
+    // Árboles del parque
+    [28, 292].forEach(tx => {
+      bg.fillStyle(0x482410, 1); bg.fillRect(tx - 6, 134, 12, 42);
+      bg.fillStyle(0x784020, 1); bg.fillRect(tx - 4, 134, 5, 42);
+      bg.fillStyle(0x105824, 1); bg.fillCircle(tx, 124, 20);
+      bg.fillStyle(0x289838, 1); bg.fillCircle(tx - 3, 120, 15);
+      bg.fillStyle(0x68d858, 1); bg.fillCircle(tx - 6, 114, 8);
+    });
+
+    // Suelo con borde pixelado de césped y tierra estilo SMW
+    bg.fillStyle(0x985420, 1); bg.fillRect(0, 184, 320, 32);
+    bg.fillStyle(0x783c14, 1);
+    for (let x = 0; x < 320; x += 16) {
+      bg.fillRect(x + 4, 192, 6, 6);
+      bg.fillRect(x + 10, 204, 5, 5);
+    }
+    // Franja de césped superior con ondas pixeladas
+    bg.fillStyle(0x104818, 1); bg.fillRect(0, 174, 320, 12);
+    bg.fillStyle(0x28a838, 1); bg.fillRect(0, 175, 320, 9);
+    bg.fillStyle(0x78f060, 1); bg.fillRect(0, 175, 320, 3);
+    for (let x = 0; x < 320; x += 8) {
+      bg.fillStyle(0x187828, 1); bg.fillRect(x, 182, 4, 3);
+    }
+
+    const ground = this.add.rectangle(160, 194, 320, 40, 0x000000, 0);
+    this.physics.add.existing(ground, true);
+
+    // Niño del parque 16-bit
+    this.kid = this.physics.add.sprite(160, 148, 'kid_idle');
+    this.kid.body.setGravityY(780);
+    this.kid.body.setSize(24, 48);
+    this.kid.body.setOffset(8, 4);
+    this.wasInAir = false;
+
+    this.physics.add.collider(this.kid, ground, () => {
+      if (this.wasInAir) {
+        this.wasInAir = false;
+        this.spawnDust(this.kid.x, 173, 5);
+        if (!this.isFinished) this.kid.setTexture('kid_idle');
+      }
+    });
+
+    this.jumps = 0;
+    this.counter = this.add.text(160, 42, 'SALTOS: 0 / 5', snesText(9, '#ffffff')).setOrigin(0.5);
+
+    const doJump = () => {
+      if (this.isFinished) return;
+      if (this.kid.body.touching.down) {
+        this.wasInAir = true;
+        this.kid.setTexture('kid_jump');
+        this.kid.body.setVelocityY(-260);
+        this.spawnDust(this.kid.x, 173, 6);
+        sfx.jump();
+        this.jumps++;
+        this.counter.setText(`SALTOS: ${this.jumps} / 5`);
+        if (this.jumps >= 5) {
+          this.kid.setTexture('kid_win');
+          this.endMinigame(true);
+        }
+      }
+    };
+
+    this.input.keyboard.on('keydown-SPACE', doJump);
+    this.input.on('pointerdown', doJump);
+
+    this.startMinigame(4, '¡DA 5 SALTOS! (ESPACIO / CLIC)');
+  }
+
+  update() {
+    if (!this.kid || !this.kid.body) return;
+    if (this.isFinished) {
+      if (this.jumps >= 5) this.kid.setTexture('kid_win');
+      return;
+    }
+
+    if (!this.kid.body.touching.down) {
+      this.wasInAir = true;
+      if (this.kid.body.velocity.y < 15) {
+        if (this.kid.texture.key !== 'kid_jump') this.kid.setTexture('kid_jump');
+      } else {
+        if (this.kid.texture.key !== 'kid_fall') this.kid.setTexture('kid_fall');
+      }
+    }
+  }
+
+  spawnDust(x, y, count) {
+    for (let i = 0; i < count; i++) {
+      const dust = this.add.rectangle(
+        x + Phaser.Math.Between(-12, 12),
+        y + Phaser.Math.Between(-2, 2),
+        4, 4,
+        i % 2 === 0 ? 0xffffff : 0xd8e8f8
+      ).setDepth(15);
+      this.tweens.add({
+        targets: dust,
+        x: dust.x + Phaser.Math.Between(-14, 14),
+        y: dust.y - Phaser.Math.Between(6, 14),
+        alpha: 0,
+        scale: 0.4,
+        duration: 240,
+        onComplete: () => dust.destroy()
+      });
+    }
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 2 (8s) - PIZZERÍA ANTIGUA: CORTAR PIZZA EN 8 PARTES (4 CORTES)
+ * ============================================================================
+ */
+class Minigame2 extends BaseMinigameScene {
+  constructor() { super('Minigame2'); }
+
+  create() {
+    // Mantel a cuadros rojo y crema estilo pizzería clásica
+    const bg = this.add.graphics();
+    for (let y = 24; y < 216; y += 16) {
+      for (let x = 0; x < 320; x += 16) {
+        bg.fillStyle(((x + y) / 16) % 2 === 0 ? 0xb82828 : 0xf8ecd8, 1);
+        bg.fillRect(x, y, 16, 16);
+      }
+    }
+
+    // Caja de cartón abierta
+    bg.fillStyle(0x684828, 1); bg.fillRect(88, 46, 144, 144);
+    bg.fillStyle(0xd8b078, 1); bg.fillRect(92, 50, 136, 136);
+    bg.lineStyle(2, 0x987040, 1); bg.strokeRect(96, 54, 128, 128);
+
+    const cx = 160, cy = 118;
+    this.add.image(cx, cy, 'pizza_16').setScale(1.22);
+
+    this.cutGraphics = this.add.graphics().setDepth(10);
+    this.previewLine = this.add.graphics().setDepth(11);
+    this.cuts = 0;
+    this.startPt = null;
+
+    this.counter = this.add.text(160, 36, 'CORTES: 0 / 4 (8 PARTES)', snesText(7, '#ffe860')).setOrigin(0.5).setDepth(20);
+
+    this.input.on('pointerdown', (p) => {
+      if (this.isFinished) return;
+      this.startPt = { x: p.x, y: p.y };
+    });
+
+    this.input.on('pointermove', (p) => {
+      if (!this.startPt || this.isFinished) return;
+      this.previewLine.clear();
+      this.previewLine.lineStyle(2, 0x80e8ff, 0.9);
+      this.previewLine.lineBetween(this.startPt.x, this.startPt.y, p.x, p.y);
+    });
+
+    this.input.on('pointerup', (p) => {
+      if (!this.startPt || this.isFinished) return;
+      this.previewLine.clear();
+
+      const dx = p.x - this.startPt.x;
+      const dy = p.y - this.startPt.y;
+      const len = Math.hypot(dx, dy);
+      const distToCenter = Math.abs((p.y - this.startPt.y) * cx - (p.x - this.startPt.x) * cy + p.x * this.startPt.y - p.y * this.startPt.x) / (len || 1);
+
+      if (len > 48 && distToCenter < 34) {
+        this.cuts++;
+        sfx.slice();
+        this.cutGraphics.lineStyle(3, 0x482008, 1);
+        this.cutGraphics.lineBetween(this.startPt.x, this.startPt.y, p.x, p.y);
+        this.counter.setText(`CORTES: ${this.cuts} / 4 (${this.cuts * 2} PARTES)`);
+        this.cameras.main.shake(55, 0.006);
+        if (this.cuts >= 4) this.endMinigame(true);
+      }
+      this.startPt = null;
+    });
+
+    this.startMinigame(8, '¡CORTA LA PIZZA EN 8! (4 CORTES)');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 3 (6s) - CALLEJÓN DE MALA MUERTE: CHEQUEAR 2 RASGOS AL TIPO
+ * ============================================================================
+ */
+class Minigame3 extends BaseMinigameScene {
+  constructor() { super('Minigame3'); }
+
+  create() {
+    const bg = this.add.graphics();
+    bg.fillStyle(0x100c1c, 1); bg.fillRect(0, 24, 320, 192);
+    // Pared de ladrillos oscuros con sombreado
+    for (let y = 28; y < 164; y += 12) {
+      for (let x = (y % 24 === 0 ? 0 : 10); x < 320; x += 22) {
+        bg.fillStyle(0x281c28, 1); bg.fillRect(x, y, 20, 10);
+        bg.fillStyle(0x382834, 1); bg.fillRect(x, y, 20, 2);
+      }
+    }
+    // Bote de basura a la izquierda
+    bg.fillStyle(0x384048, 1); bg.fillRect(22, 126, 26, 34);
+    bg.fillStyle(0x505c68, 1); bg.fillRect(24, 126, 8, 34);
+    // Luz de farola parpadeante
+    const lamp = this.add.circle(160, 92, 74, 0xffe870, 0.14);
+    this.tweens.add({ targets: lamp, alpha: 0.05, duration: 200, yoyo: true, repeat: -1 });
+
+    const traits = [
+      { id: 'SOMBRERO', label: 'SOMBRERO' },
+      { id: 'CICATRIZ', label: 'CICATRIZ' },
+      { id: 'GAFAS',    label: 'GAFAS' },
+      { id: 'BIGOTE',   label: 'BIGOTE' },
+      { id: 'PARCHE',   label: 'PARCHE' }
+    ];
+
+    // Elegir 2 rasgos distintos evitando solapar GAFAS y PARCHE en los ojos
+    const first = Phaser.Utils.Array.GetRandom(traits);
+    const compatible = traits.filter(t => {
+      if (t.id === first.id) return false;
+      if ((first.id === 'GAFAS' && t.id === 'PARCHE') || (first.id === 'PARCHE' && t.id === 'GAFAS')) return false;
+      return true;
+    });
+    const second = Phaser.Utils.Array.GetRandom(compatible);
+    const targets = [first, second];
+    const targetIds = new Set(targets.map(t => t.id));
+
+    // Sospechoso 16-bit
+    const g = this.add.graphics();
+    g.fillStyle(0x1c2838, 1); g.fillRect(130, 118, 60, 46); // Gabardina
+    g.fillStyle(0x2c3c50, 1); g.fillRect(138, 118, 16, 46); // Solapa
+    g.fillStyle(0xd8a87c, 1); g.fillRect(138, 68, 44, 50);  // Cara
+    g.fillStyle(0xf0c498, 1); g.fillRect(140, 70, 20, 44);  // Luz cara
+    g.fillStyle(0x101018, 1); g.fillRect(146, 84, 5, 5); g.fillRect(169, 84, 5, 5); // Ojos
+    g.fillStyle(0x884838, 1); g.fillRect(152, 104, 16, 3);  // Boca
+
+    // Dibujar ambos rasgos en el sospechoso sin que se tapen entre sí
+    targets.forEach(t => {
+      if (t.id === 'SOMBRERO') {
+        g.fillStyle(0x14141c, 1); g.fillRect(126, 62, 68, 8); g.fillRect(138, 42, 44, 22);
+        g.fillStyle(0xc82828, 1); g.fillRect(138, 57, 44, 5);
+      } else if (t.id === 'CICATRIZ') {
+        g.lineStyle(3, 0xe82038, 1); g.lineBetween(168, 92, 178, 110);
+      } else if (t.id === 'GAFAS') {
+        g.fillStyle(0x0c0c14, 1); g.fillRect(141, 80, 17, 11); g.fillRect(162, 80, 17, 11);
+        g.fillRect(158, 84, 4, 3);
+        g.fillStyle(0x6080b0, 1); g.fillRect(143, 82, 4, 3); g.fillRect(164, 82, 4, 3);
+      } else if (t.id === 'BIGOTE') {
+        g.fillStyle(0x281408, 1); g.fillRect(144, 96, 32, 8);
+        g.fillRect(140, 99, 6, 6); g.fillRect(174, 99, 6, 6);
+      } else if (t.id === 'PARCHE') {
+        g.lineStyle(2, 0x101018, 1); g.lineBetween(138, 76, 182, 92);
+        g.fillStyle(0x14141c, 1); g.fillCircle(149, 86, 8);
+        g.fillStyle(0x383848, 1); g.fillRect(146, 83, 3, 2);
+      }
+    });
+
+    const foundIds = new Set();
+    const statusTxt = this.add.text(160, 34, 'RASGOS: 0 / 2', snesText(7, '#80e8ff')).setOrigin(0.5);
+
+    // Mostrar 4 opciones: los 2 rasgos correctos + 2 distractores
+    const others = Phaser.Utils.Array.Shuffle(traits.filter(t => !targetIds.has(t.id))).slice(0, 2);
+    const opts = Phaser.Utils.Array.Shuffle([...targets, ...others]);
+
+    opts.forEach((o, i) => {
+      const x = i % 2 === 0 ? 86 : 234;
+      const y = i < 2 ? 176 : 200;
+      const btn = createSNESButton(this, x, y, 134, 20, o.label, () => {
+        if (this.isFinished || foundIds.has(o.id)) return;
+        if (targetIds.has(o.id)) {
+          foundIds.add(o.id);
+          btn.disableInteractive();
+          btn.setAlpha(0.55);
+          btn.labelText.setColor('#78ff98');
+          statusTxt.setText(`RASGOS: ${foundIds.size} / 2`);
+          if (foundIds.size >= 2) {
+            this.endMinigame(true);
+          }
+        } else {
+          this.cameras.main.shake(100, 0.012);
+          this.endMinigame(false, '¡RASGO INCORRECTO!');
+        }
+      }, 7);
+    });
+
+    this.startMinigame(6, '¡ELIGE LOS 2 RASGOS DEL TIPO!');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 4 (5s) - CUARTO OSCURO + TV ANTIGUA: TOCAR 2 COLORES SEGUIDOS
+ * ============================================================================
+ */
+class Minigame4 extends BaseMinigameScene {
+  constructor() { super('Minigame4'); }
+
+  create() {
+    this.add.rectangle(160, 120, 320, 240, 0x080812);
+
+    // TV antigua 16-bit
+    const tv = this.add.graphics();
+    tv.fillStyle(0x282838, 1); tv.fillRoundedRect(88, 38, 144, 96, 8);
+    tv.fillStyle(0x404458, 1); tv.fillRoundedRect(92, 42, 136, 88, 6);
+    tv.fillStyle(0x10141c, 1); tv.fillRoundedRect(100, 50, 108, 72, 6);
+    // Perillas de la TV
+    tv.fillStyle(0x8890a8, 1); tv.fillCircle(218, 66, 5); tv.fillCircle(218, 82, 5);
+    // Antenas
+    tv.lineStyle(2, 0x707890, 1);
+    tv.lineBetween(148, 38, 126, 26); tv.lineBetween(172, 38, 194, 26);
+
+    const colors = [
+      { name: 'ROJO',     top: 0xe03038, bot: 0x881418, css: '#ff4850' },
+      { name: 'AZUL',     top: 0x3070e0, bot: 0x183888, css: '#50a0ff' },
+      { name: 'VERDE',    top: 0x28b848, bot: 0x146828, css: '#50e870' },
+      { name: 'AMARILLO', top: 0xe8c020, bot: 0x906810, css: '#ffe850' },
+      { name: 'MORADO',   top: 0x9838d8, bot: 0x501878, css: '#d078ff' }
+    ];
+
+    // Elegir 2 colores distintos en secuencia
+    const sequence = Phaser.Utils.Array.Shuffle([...colors]).slice(0, 2);
+    this.step = 0;
+
+    const progressTxt = this.add.text(154, 62, 'COLOR 1 / 2', snesText(6, '#b8c8e8')).setOrigin(0.5);
+    const screenTxt = this.add.text(154, 90, sequence[0].name, snesText(11, sequence[0].css)).setOrigin(0.5);
+    this.tweens.add({ targets: screenTxt, alpha: 0.72, duration: 90, yoyo: true, repeat: -1 });
+
+    colors.forEach((c, i) => {
+      const x = 34 + i * 63;
+      createSNESButton(this, x, 178, 58, 34, c.name, () => {
+        if (this.isFinished) return;
+        if (c.name === sequence[this.step].name) {
+          this.step++;
+          if (this.step >= 2) {
+            this.endMinigame(true);
+          } else {
+            sfx.select();
+            progressTxt.setText('COLOR 2 / 2');
+            screenTxt.setText(sequence[this.step].name);
+            screenTxt.setColor(sequence[this.step].css);
+            this.cameras.main.flash(120, 255, 255, 255, false);
+          }
+        } else {
+          this.endMinigame(false, '¡COLOR INCORRECTO!');
+        }
+      }, 5, c.top, c.bot);
+    });
+
+    this.startMinigame(5, '¡TOCA LOS 2 COLORES DE LA TV!');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 5 (7s) - BASURERO: 5 OBJETOS A LA BOLSA (NOMBRES COMPLETOS)
+ * ============================================================================
+ */
+class Minigame5 extends BaseMinigameScene {
+  constructor() { super('Minigame5'); }
+
+  create() {
+    const bg = this.add.graphics();
+    bg.fillStyle(0x28201c, 1); bg.fillRect(0, 24, 320, 192);
+    // Montículos de basura 16-bit
+    bg.fillStyle(0x403428, 1);
+    bg.fillTriangle(0, 216, 70, 120, 170, 216);
+    bg.fillTriangle(120, 216, 230, 130, 320, 216);
+
+    const categories = {
+      'ELECTRONICOS': ['TELE', 'RADIO', 'CELULAR', 'CONSOLA', 'LAPTOP'],
+      'ROPA':         ['CAMISA', 'GORRA', 'ZAPATO', 'BUFANDA', 'ABRIGO'],
+      'JUGUETES':     ['PELOTA', 'MUÑECO', 'ROBOT', 'YOYO', 'TREN'],
+      'PLASTICOS':    ['BOTELLA', 'VASO', 'TAPA', 'BOLSA', 'BALDE'],
+      'COMIDA':       ['MANZANA', 'QUESO', 'PIZZA', 'PAN', 'TACO']
+    };
+
+    const keys = Object.keys(categories);
+    const targetCat = Phaser.Utils.Array.GetRandom(keys);
+
+    // Bolsa abierta
+    const bagX = 272, bagY = 166;
+    drawSNESBox(this, bagX, bagY, 72, 62, 5, 0x283848, 0x141c24);
+    this.add.text(bagX, bagY - 12, 'BOLSA', snesText(7, '#ffe860')).setOrigin(0.5).setDepth(10);
+    this.bagCounter = this.add.text(bagX, bagY + 8, '0 / 5', snesText(8, '#78ff98')).setOrigin(0.5).setDepth(10);
+
+    let pool = [];
+    categories[targetCat].forEach(lbl => pool.push({ lbl, ok: true }));
+    const others = keys.filter(k => k !== targetCat);
+    const usedDistractors = new Set();
+    while (pool.length < 9) {
+      const oc = Phaser.Utils.Array.GetRandom(others);
+      const lbl = Phaser.Utils.Array.GetRandom(categories[oc]);
+      if (!usedDistractors.has(lbl)) {
+        usedDistractors.add(lbl);
+        pool.push({ lbl, ok: false });
+      }
+    }
+    pool = Phaser.Utils.Array.Shuffle(pool);
+
+    this.collected = 0;
+
+    // Todos los objetos con el mismo color neutral para leer los nombres
+    const unifiedColor = 0x384868;
+    pool.forEach((item, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const x = 42 + col * 72;
+      const y = 62 + row * 54;
+
+      const cont = this.add.container(x, y).setDepth(15);
+      const rect = this.add.rectangle(0, 0, 66, 32, unifiedColor).setStrokeStyle(2, 0xe8f0ff);
+      const txt = this.add.text(0, 0, item.lbl, snesText(5, '#ffffff')).setOrigin(0.5);
+      cont.add([rect, txt]).setSize(66, 32).setInteractive({ useHandCursor: true, draggable: true });
+      cont.setData('ok', item.ok);
+      cont.setData('done', false);
+
+      cont.on('pointerdown', () => {
+        if (this.isFinished || cont.getData('done')) return;
+        this.putInBag(cont, bagX, bagY);
+      });
+    });
+
+    this.input.on('drag', (p, obj, dx, dy) => {
+      if (this.isFinished || obj.getData('done')) return;
+      obj.x = dx; obj.y = dy;
+    });
+    this.input.on('dragend', (p, obj) => {
+      if (this.isFinished || obj.getData('done')) return;
+      if (Phaser.Math.Distance.Between(obj.x, obj.y, bagX, bagY) < 62) {
+        this.putInBag(obj, bagX, bagY);
+      }
+    });
+
+    this.startMinigame(7, `METE 5 DE: ${targetCat}`);
+  }
+
+  putInBag(obj, bx, by) {
+    if (obj.getData('ok')) {
+      obj.setData('done', true);
+      sfx.select();
+      this.collected++;
+      this.bagCounter.setText(`${this.collected} / 5`);
+      this.tweens.add({
+        targets: obj, x: bx, y: by, scale: 0.2, alpha: 0, duration: 160,
+        onComplete: () => obj.destroy()
+      });
+      if (this.collected >= 5) this.endMinigame(true);
+    } else {
+      this.cameras.main.shake(100, 0.014);
+      this.endMinigame(false, '¡OBJETO INCORRECTO!');
+    }
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 6 (5s) - MESA DE MADERA: PONER CUBETA DE AGUA SOBRE LA BOMBA
+ * ============================================================================
+ */
+class Minigame6 extends BaseMinigameScene {
+  constructor() { super('Minigame6'); }
+
+  create() {
+    // Mesa de madera 16-bit con vetas
+    const bg = this.add.graphics();
+    bg.fillStyle(0x683818, 1); bg.fillRect(0, 24, 320, 192);
+    bg.fillStyle(0x7c4420, 1);
+    for (let y = 30; y < 216; y += 22) bg.fillRect(0, y, 320, 10);
+    bg.lineStyle(1, 0x48240c, 1);
+    for (let y = 40; y < 216; y += 22) bg.lineBetween(0, y, 320, y);
+
+    this.bombPos = { x: 160, y: 146 };
+    this.fusePos = { x: 178, y: 108 };
+    this.add.image(this.bombPos.x, this.bombPos.y, 'bomb_16').setScale(1.4);
+
+    // Chispa animada
+    this.spark = this.add.star(this.fusePos.x, this.fusePos.y, 6, 5, 12, 0xffe850).setStrokeStyle(2, 0xff4018);
+    this.tweens.add({ targets: this.spark, angle: 360, scale: 1.25, duration: 220, yoyo: true, repeat: -1 });
+
+    this.fireHP = 100;
+    this.pourCooldown = 0;
+    this.status = this.add.text(160, 44, 'FUEGO: 100%', snesText(8, '#ff7068')).setOrigin(0.5);
+
+    this.bucket = this.add.image(62, 130, 'bucket_16').setScale(1.25).setDepth(20).setInteractive({ useHandCursor: true, draggable: true });
+    this.bucketHint = this.add.text(62, 158, 'ARRASTRA', snesText(6, '#80e8ff')).setOrigin(0.5);
+
+    this.input.on('drag', (p, obj, dx, dy) => {
+      if (this.isFinished) return;
+      obj.x = Phaser.Math.Clamp(dx, 24, 296);
+      obj.y = Phaser.Math.Clamp(dy, 40, 200);
+      this.bucketHint.setVisible(false);
+    });
+
+    this.startMinigame(5, '¡PON LA CUBETA EN LA BOMBA!');
+  }
+
+  update(time, delta) {
+    if (this.isFinished || !this.bucket) return;
+
+    const dist = Phaser.Math.Distance.Between(this.bucket.x, this.bucket.y, this.bombPos.x + 8, this.bombPos.y - 24);
+    const isOverBomb = dist < 56;
+
+    if (isOverBomb) {
+      // Inclinar la cubeta para verter agua lentamente
+      this.bucket.setAngle(28);
+      // Tarda ~2.3 segundos en apagarse por completo
+      this.fireHP = Math.max(0, this.fireHP - (delta / 1000) * 43);
+      this.status.setText(`FUEGO: ${Math.ceil(this.fireHP)}%`);
+      if (this.spark) {
+        const s = Math.max(0.25, this.fireHP / 100);
+        this.spark.setAlpha(s);
+      }
+
+      this.pourCooldown -= delta;
+      if (this.pourCooldown <= 0) {
+        this.pourCooldown = 140;
+        sfx.splash();
+        for (let i = 0; i < 4; i++) {
+          const drop = this.add.rectangle(
+            this.bucket.x + Phaser.Math.Between(4, 16),
+            this.bucket.y + Phaser.Math.Between(4, 10),
+            4, 4,
+            i % 2 === 0 ? 0x40c8ff : 0xe8f8ff
+          ).setDepth(18);
+          this.tweens.add({
+            targets: drop,
+            x: this.fusePos.x + Phaser.Math.Between(-12, 12),
+            y: this.fusePos.y + Phaser.Math.Between(4, 24),
+            alpha: 0,
+            duration: 240,
+            onComplete: () => drop.destroy()
+          });
+        }
+      }
+
+      if (this.fireHP <= 0) {
+        if (this.spark) this.spark.destroy();
+        this.endMinigame(true);
+      }
+    } else {
+      this.bucket.setAngle(0);
+    }
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 7 (4s) - MESA DE PÓKER: ADIVINAR CARTA (A, K, Q, J)
+ * ============================================================================
+ */
+class Minigame7 extends BaseMinigameScene {
+  constructor() { super('Minigame7'); }
+
+  create() {
+    this.add.image(160, 120, 'bg_poker');
+
+    const cards = [
+      { id: 'A', suit: '♠', col: '#181828' },
+      { id: 'K', suit: '♥', col: '#d82028' },
+      { id: 'Q', suit: '♦', col: '#d82028' },
+      { id: 'J', suit: '♣', col: '#181828' }
+    ];
+    const target = Phaser.Utils.Array.GetRandom(cards);
+
+    // Carta 16-bit detallada
+    const card = this.add.container(160, 96);
+    const sh = this.add.rectangle(3, 4, 66, 90, 0x000000, 0.45);
+    const bg = this.add.rectangle(0, 0, 66, 90, 0xf8f8f0).setStrokeStyle(2, 0x181828);
+    const inner = this.add.rectangle(0, 0, 58, 82, 0xffffff).setStrokeStyle(1, 0xd0d0d8);
+    const t1 = this.add.text(-20, -32, target.id, snesText(10, target.col)).setOrigin(0.5);
+    const su = this.add.text(0, 2, target.suit, { fontSize: '34px', color: target.col }).setOrigin(0.5);
+    const t2 = this.add.text(20, 32, target.id, snesText(10, target.col)).setOrigin(0.5);
+    card.add([sh, bg, inner, t1, su, t2]);
+
+    cards.forEach((c, i) => {
+      const x = 52 + i * 72;
+      createSNESButton(this, x, 178, 60, 28, c.id, () => {
+        if (!this.isFinished) this.endMinigame(c.id === target.id);
+      }, 11);
+    });
+
+    this.startMinigame(4, '¿QUE CARTA TE DIERON?');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 8 (8s) - HAMBURGUESERÍA: ARMAR HAMBURGUESA EN ORDEN ALEATORIO
+ * ============================================================================
+ */
+class Minigame8 extends BaseMinigameScene {
+  constructor() { super('Minigame8'); }
+
+  create() {
+    const bg = this.add.graphics();
+    // Pared retro de hamburguesería
+    bg.fillStyle(0x281c30, 1); bg.fillRect(0, 24, 320, 120);
+    bg.fillStyle(0xd83038, 1); bg.fillRect(0, 134, 320, 10);
+    // Mostrador de cocina
+    bg.fillStyle(0xc86028, 1); bg.fillRect(0, 144, 320, 72);
+    bg.fillStyle(0xe88840, 1); bg.fillRect(0, 144, 320, 6);
+
+    const ingredients = [
+      { id: 'CARNE',   short: 'CARNE', top: 0x883818, bot: 0x481808 },
+      { id: 'LECHUGA', short: 'LECHU', top: 0x30a838, bot: 0x14581c },
+      { id: 'TOMATE',  short: 'TOMAT', top: 0xd82828, bot: 0x781010 },
+      { id: 'QUESO',   short: 'QUESO', top: 0xe8b820, bot: 0x886008 },
+      { id: 'CEBOLLA', short: 'CEBOL', top: 0xb878d0, bot: 0x603078 }
+    ];
+
+    this.order = Phaser.Utils.Array.Shuffle([...ingredients]);
+    this.step = 0;
+
+    // Comanda del pedido a la izquierda
+    drawSNESBox(this, 68, 96, 120, 114, 5, 0x203898, 0x0c1448);
+    this.add.text(68, 50, 'ORDEN:', snesText(7, '#80e8ff')).setOrigin(0.5).setDepth(10);
+    this.orderTexts = this.order.map((ing, i) => {
+      return this.add.text(18, 66 + i * 16, `${i + 1}.${ing.id}`, snesText(6, '#ffffff', 'left')).setDepth(10);
+    });
+
+    // Plato y pan base a la derecha
+    this.add.ellipse(224, 148, 96, 20, 0xe8f0f8).setStrokeStyle(2, 0x8894a8).setDepth(5);
+    this.add.image(224, 142, 'bun_bot').setDepth(6);
+
+    // Botones de ingredientes en la parte inferior
+    ingredients.forEach((ing, i) => {
+      const x = 36 + i * 62;
+      createSNESButton(this, x, 188, 58, 30, ing.short, () => {
+        if (this.isFinished) return;
+        if (ing.id === this.order[this.step].id) {
+          sfx.select();
+          const layerY = 134 - this.step * 8;
+          this.add.image(224, layerY, `ing_${ing.id}`).setDepth(10 + this.step);
+          this.orderTexts[this.step].setColor('#78ff98');
+          this.step++;
+
+          if (this.step >= 5) {
+            this.add.image(224, 134 - 5 * 8 - 4, 'bun_top').setDepth(20);
+            this.endMinigame(true);
+          }
+        } else {
+          this.cameras.main.shake(100, 0.012);
+          this.endMinigame(false, '¡ORDEN INCORRECTO!');
+        }
+      }, 5, ing.top, ing.bot);
+    });
+
+    this.startMinigame(8, '¡ARMA LA BURGER EN ORDEN!');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 9 (5s) - CONSTRUCCIÓN: MOVER EL MARTILLO PARA CLAVAR EL CLAVO
+ * ============================================================================
+ */
+class Minigame9 extends BaseMinigameScene {
+  constructor() { super('Minigame9'); }
+
+  create() {
+    const bg = this.add.graphics();
+    // Cielo y vigas metálicas
+    bg.fillStyle(0x5098d8, 1); bg.fillRect(0, 24, 320, 192);
+    bg.fillStyle(0xb84828, 1);
+    bg.fillRect(28, 24, 14, 150); bg.fillRect(278, 24, 14, 150);
+    bg.fillRect(0, 36, 320, 10);
+
+    this.nail = this.add.image(160, 124, 'nail_16').setScale(1.3);
+
+    // Tabla de madera detallada (delante del clavo)
+    const plank = this.add.graphics().setDepth(5);
+    plank.fillStyle(0x48240c, 1); plank.fillRect(20, 160, 280, 44);
+    plank.fillStyle(0x985424, 1); plank.fillRect(22, 162, 276, 40);
+    plank.fillStyle(0xb86c34, 1); plank.fillRect(22, 162, 276, 8);
+
+    this.hammer = this.add.image(210, 82, 'hammer_16').setScale(1.5).setDepth(10);
+
+    this.hits = 0;
+    const needed = 6;
+    this.readyToHit = true;
+    this.lastHammerY = this.hammer.y;
+
+    this.counter = this.add.text(160, 52, `GOLPES: 0 / ${needed}`, snesText(8, '#ffe860')).setOrigin(0.5);
+    this.hintTxt = this.add.text(160, 68, '¡MUEVE ARRIBA Y ABAJO!', snesText(6, '#ffffff')).setOrigin(0.5);
+
+    this.input.on('pointermove', (p) => {
+      if (this.isFinished) return;
+      const prevY = this.lastHammerY;
+      this.hammer.x = Phaser.Math.Clamp(p.x, 32, 288);
+      this.hammer.y = Phaser.Math.Clamp(p.y, 44, 180);
+      const dy = this.hammer.y - prevY;
+      this.lastHammerY = this.hammer.y;
+
+      // Inclinar martillo según dirección del movimiento
+      this.hammer.setAngle(Phaser.Math.Clamp(dy * 2.5, -28, 28));
+
+      const nailHeadY = this.nail.y - 16;
+
+      // Recargar el golpe al levantar el martillo
+      if (!this.readyToHit && this.hammer.y < nailHeadY - 26) {
+        this.readyToHit = true;
+      }
+
+      // Detectar golpe descendente sobre la cabeza del clavo
+      const hitX = Math.abs(this.hammer.x - this.nail.x) < 38;
+      const hitY = this.hammer.y >= nailHeadY - 12 && this.hammer.y <= nailHeadY + 26;
+
+      if (this.readyToHit && dy > 2 && hitX && hitY) {
+        this.readyToHit = false;
+        this.hits++;
+        sfx.hammer();
+        this.cameras.main.shake(65, 0.012);
+        this.nail.y += 7;
+        this.counter.setText(`GOLPES: ${this.hits} / ${needed}`);
+        this.hammer.setAngle(-38);
+
+        // Chispas de impacto
+        for (let i = 0; i < 4; i++) {
+          const sp = this.add.rectangle(this.nail.x + Phaser.Math.Between(-8, 8), nailHeadY, 3, 3, 0xffe860).setDepth(12);
+          this.tweens.add({
+            targets: sp,
+            x: sp.x + Phaser.Math.Between(-16, 16),
+            y: sp.y - Phaser.Math.Between(8, 16),
+            alpha: 0,
+            duration: 180,
+            onComplete: () => sp.destroy()
+          });
+        }
+
+        if (this.hits >= needed) this.endMinigame(true);
+      }
+    });
+
+    this.startMinigame(5, '¡MUEVE EL MARTILLO Y CLAVA!');
+  }
+}
+
+/**
+ * ============================================================================
+ * MINIJUEGO 10 (6s) - HABITACIÓN: METER LA LLAVE Y DAR 3 VUELTAS
+ * ============================================================================
+ */
+class Minigame10 extends BaseMinigameScene {
+  constructor() { super('Minigame10'); }
+
+  create() {
+    const bg = this.add.graphics();
+    // Pared con papel tapiz 16-bit
+    bg.fillStyle(0x384868, 1); bg.fillRect(0, 24, 320, 148);
+    bg.fillStyle(0x44587c, 1);
+    for (let x = 0; x < 320; x += 16) bg.fillRect(x, 24, 6, 148);
+    // Piso de madera
+    bg.fillStyle(0x684024, 1); bg.fillRect(0, 172, 320, 44);
+    bg.fillStyle(0x482814, 1); bg.fillRect(0, 172, 320, 4);
+
+    // Marco y luz dorada detrás de la puerta
+    this.add.rectangle(160, 124, 72, 102, 0x241008);
+    this.light = this.add.rectangle(160, 124, 64, 96, 0xffe870, 0);
+
+    this.door = this.add.image(160, 124, 'door_16');
+
+    // Cerradura visible en la puerta
+    this.lockX = 180;
+    this.lockY = 128;
+    this.lockPlate = this.add.graphics().setDepth(8);
+    this.lockPlate.fillStyle(0xd8a028, 1);
+    this.lockPlate.fillCircle(this.lockX, this.lockY, 8);
+    this.lockPlate.lineStyle(1, 0x281404, 1);
+    this.lockPlate.strokeCircle(this.lockX, this.lockY, 8);
+    this.lockPlate.fillStyle(0x100c14, 1);
+    this.lockPlate.fillCircle(this.lockX, this.lockY - 1, 2);
+    this.lockPlate.fillRect(this.lockX - 1, this.lockY, 2, 5);
+
+    // Aro indicador de giro (oculto hasta insertar la llave)
+    this.turnRing = this.add.circle(this.lockX, this.lockY, 24, 0xffe860, 0.14)
+      .setStrokeStyle(2, 0xffe860)
+      .setDepth(9)
+      .setVisible(false);
+
+    // Llave interactiva
+    this.keyObj = this.add.image(76, 144, 'key_16').setDepth(15).setInteractive({ useHandCursor: true, draggable: true });
+
+    this.phase = 'INSERT'; // 'INSERT' -> 'TURN'
+    this.turnedRad = 0;
+    this.completedTurns = 0;
+    this.lastAngle = null;
+
+    this.statusTxt = this.add.text(160, 44, '1. METE LA LLAVE', snesText(8, '#80e8ff')).setOrigin(0.5).setDepth(20);
+
+    this.input.on('drag', (p, obj, dx, dy) => {
+      if (this.isFinished || this.phase !== 'INSERT') return;
+      obj.x = Phaser.Math.Clamp(dx, 24, 296);
+      obj.y = Phaser.Math.Clamp(dy, 36, 204);
+
+      if (Phaser.Math.Distance.Between(obj.x, obj.y, this.lockX, this.lockY) < 20) {
+        this.phase = 'TURN';
+        sfx.select();
+        obj.setPosition(this.lockX, this.lockY);
+        obj.setOrigin(0.2, 0.5);
+        this.turnRing.setVisible(true);
+        this.statusTxt.setText('2. ¡DA 3 VUELTAS! 0 / 3');
+        this.statusTxt.setColor('#ffe860');
+        this.lastAngle = Phaser.Math.Angle.Between(this.lockX, this.lockY, p.x, p.y);
+      }
+    });
+
+    this.input.on('pointerdown', (p) => {
+      if (this.isFinished || this.phase !== 'TURN') return;
+      this.lastAngle = Phaser.Math.Angle.Between(this.lockX, this.lockY, p.x, p.y);
+    });
+
+    this.input.on('pointermove', (p) => {
+      if (this.isFinished || this.phase !== 'TURN' || !p.isDown) return;
+      const dist = Phaser.Math.Distance.Between(this.lockX, this.lockY, p.x, p.y);
+      if (dist < 6) return;
+
+      const curAngle = Phaser.Math.Angle.Between(this.lockX, this.lockY, p.x, p.y);
+      if (this.lastAngle !== null) {
+        const delta = Phaser.Math.Angle.Wrap(curAngle - this.lastAngle);
+        this.turnedRad += Math.abs(delta);
+        this.keyObj.setRotation(curAngle);
+
+        const turns = Math.min(3, Math.floor(this.turnedRad / (Math.PI * 1.92)));
+        if (turns > this.completedTurns && turns < 3) {
+          this.completedTurns = turns;
+          sfx.select();
+          this.cameras.main.shake(45, 0.005);
+        }
+
+        const totalTurns = Math.min(3, this.turnedRad / (Math.PI * 1.92));
+        this.statusTxt.setText(`2. ¡DA 3 VUELTAS! ${totalTurns.toFixed(1)} / 3`);
+
+        if (totalTurns >= 3) {
+          sfx.knock();
+          this.turnRing.setVisible(false);
+          this.lockPlate.setVisible(false);
+          this.keyObj.setVisible(false);
+          this.light.setAlpha(1);
+          this.tweens.add({ targets: this.door, scaleX: 0.15, x: 132, duration: 240 });
+          this.endMinigame(true);
+        }
+      }
+      this.lastAngle = curAngle;
+    });
+
+    this.input.on('pointerup', () => {
+      this.lastAngle = null;
+    });
+
+    this.startMinigame(6, '¡METE LA LLAVE Y DA 3 VUELTAS!');
+  }
+}
+
+/**
+ * ============================================================================
+ * 10. CONFIGURACIÓN PHASER 3 (RESOLUCIÓN NATIVA SNES 320x240)
+ * ============================================================================
+ */
+window.onload = function () {
+  const config = {
+    type: Phaser.AUTO,
+    parent: 'game-container',
+    width: 320,
+    height: 240,
+    pixelArt: true,
+    roundPixels: true,
+    backgroundColor: '#080814',
+    scale: {
+      mode: Phaser.Scale.FIT,
+      autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    physics: {
+      default: 'arcade',
+      arcade: { debug: false }
+    },
+    scene: [
+      BootScene,
+      MenuScene,
+      ConfigScene,
+      DiceScene,
+      GameOverScene,
+      Minigame1,
+      Minigame2,
+      Minigame3,
+      Minigame4,
+      Minigame5,
+      Minigame6,
+      Minigame7,
+      Minigame8,
+      Minigame9,
+      Minigame10
+    ]
+  };
+
+  new Phaser.Game(config);
+};
+</script>
+</body>
+</html>
